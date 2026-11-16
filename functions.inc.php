@@ -81,28 +81,37 @@ function callback_get_config($engine) {
 			if(is_array($timelist)) {
 				foreach($timelist as $item) {
 
-					// use callbacknum if avail, otherwise use cidnum
-					$callback_num = (empty($item['callbacknum']) ? '${CALLERID(number)}' : $item['callbacknum']);
-					$ext->add('callback', $item['callback_id'], '', new ext_setvar("CALL",$callback_num));
+					// Dialable characters only. An empty Callback Number uses the caller ID,
+					// and that value is expanded by System() through a shell.
+					if (empty($item['callbacknum'])) {
+						$ext->add('callback', $item['callback_id'], '', new ext_setvar('CALL', '${FILTER(0-9*#+,${CALLERID(number)})}'));
+						$ext->add('callback', $item['callback_id'], '', new ext_execif('$["${LEN(${CALL})}"="0"]', 'Hangup'));
+					} else {
+						$callback_num = preg_replace('/[^0-9*#+]/', '', (string) $item['callbacknum']);
+						$ext->add('callback', $item['callback_id'], '', new ext_setvar('CALL', $callback_num));
+						$ext->add('callback', $item['callback_id'], '', new ext_execif('$["${LEN(${CALL})}"="0"]', 'Hangup'));
+					}
 
-					//substitute commas with periods to keep asterisk dialplan variables happy
-					$callback_destination = str_replace(",",".",(string) $item['destination']);
-					$ext->add('callback', $item['callback_id'], '', new ext_setvar("DESTINATION",$callback_destination));
+					$callback_destination = str_replace(',', '.', (string) $item['destination']);
+					if (!preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9*#_-]+\.[0-9]+$/', $callback_destination)) {
+						$callback_destination = 'app-blackhole.hangup.1';
+					}
+					$ext->add('callback', $item['callback_id'], '', new ext_setvar('DESTINATION', $callback_destination));
 
-					// set sleep time
-					$sleep = (empty($item['sleep']) ? '0' : $item['sleep']);
-					$ext->add('callback', $item['callback_id'], '', new ext_setvar("SLEEP",$sleep));
+					$sleep = (isset($item['sleep']) && ctype_digit((string) $item['sleep'])) ? (string) $item['sleep'] : '0';
+					$ext->add('callback', $item['callback_id'], '', new ext_setvar('SLEEP', $sleep));
 
-					// set timeout
-					$timeout = (empty($item['timeout']) ? '15000' : $item['timeout']);
-					$ext->add('callback', $item['callback_id'], '', new ext_setvar("TIMEOUT",$timeout));
+					$timeout = (isset($item['timeout']) && ctype_digit((string) $item['timeout'])) ? (string) $item['timeout'] : '15000';
+					$ext->add('callback', $item['callback_id'], '', new ext_setvar('TIMEOUT', $timeout));
 
-					// set callerid
-					$callerid = (empty($item['callerid']) ? "Callback" : trim((string) $item['callerid']));
-					$ext->add('callback', $item['callback_id'], '', new ext_setvar("CALLERID",$callerid));
+					$callerid = (empty($item['callerid']) ? 'Callback' : trim((string) $item['callerid']));
+					$callerid = str_replace(["\r", "\n"], '', $callerid);
+					$callerid_b64 = base64_encode($callerid);
 
-					// kick off the callback script - run in background (&) so we can hangup
-					$ext->add('callback', $item['callback_id'], '', new ext_system((empty($amp_conf['ASTVARLIBDIR']) ? '/var/lib/asterisk' : $amp_conf['ASTVARLIBDIR']).'/bin/callback ${CALL} ${DESTINATION} ${SLEEP} ${TIMEOUT} ${BASE64_ENCODE(${CALLERID})} &'));
+					$bindir = (empty($amp_conf['ASTVARLIBDIR']) ? '/var/lib/asterisk' : $amp_conf['ASTVARLIBDIR']);
+					$ext->add('callback', $item['callback_id'], '', new ext_system(
+						$bindir . "/bin/callback '\${CALL}' '\${DESTINATION}' '\${SLEEP}' '\${TIMEOUT}' '" . $callerid_b64 . "' &"
+					));
 
 					//hangup
 					$ext->add('callback', $item['callback_id'], '', new ext_hangup(''));
